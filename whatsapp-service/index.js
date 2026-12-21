@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const readline = require("node:readline");
 const QRCode = require("qrcode");
@@ -121,7 +122,11 @@ async function handle(command) {
     if (command === "pause") activeSince = 0;
     if (command === "inbox") {
       prune();
-      return { status, connection, activeSince, messages: [...inbox.values()] };
+      // Stable across reconnects. FastAPI strips this internal key before responding.
+      const wid = client.info?.wid?._serialized;
+      if (!wid) throw new Error("Linked account unavailable");
+      const account = createHash("sha256").update(wid).digest("hex");
+      return { status, connection, activeSince, account, messages: [...inbox.values()] };
     }
   }
   if (command === "chats") {

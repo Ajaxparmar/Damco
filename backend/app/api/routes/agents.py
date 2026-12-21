@@ -1,23 +1,21 @@
 import asyncio
 import json
-from collections import OrderedDict
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import datetime
 from secrets import token_urlsafe
+from typing import Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, ValidationError
-from typing import Literal
+from sqlalchemy.exc import SQLAlchemyError
 
+from app import store
 from app.agents.llm import BRIEF_PROMPT, SYSTEM_PROMPT, LLMConfigError, chat_graph
 from app.api.routes.whatsapp import command, local_only, read_export
 from app.schemas.whatsapp import DateOrder, ParsedChat
 
 router = APIRouter(prefix="/agents", tags=["agents"])
-
-# Local demo only. Keep the 20 most recently used conversations in memory.
-sessions: OrderedDict[str, list[tuple[str, str]]] = OrderedDict()
 
 
 class ChatRequest(BaseModel):
@@ -65,9 +63,7 @@ async def summarize(file: UploadFile, response: Response, date_order: DateOrder 
     summary = await ask_model(messages)
 
     session_id = token_urlsafe(32)
-    sessions[session_id] = messages + [("ai", summary)]
-    if len(sessions) > 20:
-        sessions.popitem(last=False)
+    await store.save_conversation(session_id, messages + [("ai", summary)])
 
     return {
         "session_id": session_id,
@@ -81,16 +77,15 @@ async def summarize(file: UploadFile, response: Response, date_order: DateOrder 
 async def chat(request: ChatRequest, response: Response) -> dict[str, str]:
     """Ask about the records used for a summary. Keep the session ID private."""
     response.headers["Cache-Control"] = "no-store"
-    history = sessions.get(request.session_id)
-    if history is None:
+    previous = await store.conversation(request.session_id)
+    if previous is None:
         raise HTTPException(404, "Session unavailable. Upload the export again.")
 
-    sessions.move_to_end(request.session_id)
+    history = [(role, text) for role, text in previous.history]
     question = ("human", request.question.strip())
     reply = await ask_model(history + [question])
-    history.extend([question, ("ai", reply)])
-    # Preserve the source and summary, plus the last five question/answer pairs.
-    del history[3:-10]
+    if not await store.append_turn(request.session_id, previous, question, reply):
+        raise HTTPException(409, "Conversation changed or expired. Retry your question.")
     return {"reply": reply}
 
 
@@ -103,18 +98,29 @@ async def ping() -> dict[str, str]:
 live = APIRouter(prefix="/live", dependencies=[Depends(local_only)])
 india = ZoneInfo("Asia/Kolkata")
 brief_lock = asyncio.Lock()
-latest = {}
-past_briefs = []
+sync_lock = asyncio.Lock()
+DB_ERROR = "Database unavailable. Retrying shortly."
 schedule_error = None
+
+
+async def synced_inbox():
+    async with sync_lock:
+        data = await command("inbox")
+        account = data.pop("account", None)
+        if data.get("status") == "ready":
+            if not account or not data.get("connection"):
+                raise HTTPException(503, "Reconnect the WhatsApp service.")
+            data["messages"] = await store.sync_messages(account, data["messages"])
+        return data, account
 
 
 @live.get("/inbox")
 async def inbox():
-    data = await command("inbox")
-    if latest and data.get("connection") == latest["connection"]:
-        data["brief"] = latest
-        data["past"] = [item for item in past_briefs if
-                        datetime.now(india) - datetime.fromisoformat(item["created"]) < timedelta(days=1)]
+    data, account = await synced_inbox()
+    if account:
+        briefs = await store.recent_briefs(account, data["connection"])
+        if briefs:
+            data["brief"], data["past"] = briefs[0], briefs[1:]
     data["generating"] = brief_lock.locked()
     data["schedule_error"] = schedule_error
     return data
@@ -179,11 +185,11 @@ def dashboard_items(answer: str, rows: list[dict]) -> list[dict]:
 
 @live.post("/summary")
 async def live_summary():
-    global latest, schedule_error
+    global schedule_error
     if brief_lock.locked():
         raise HTTPException(409, "A brief is already being prepared.")
     async with brief_lock:
-        data = await command("inbox")
+        data, account = await synced_inbox()
         if not data.get("activeSince"):
             raise HTTPException(409, "Activate the agent first.")
         rows = data["messages"]
@@ -207,15 +213,11 @@ Records follow:
         current = await command("status")
         if current.get("connection") != data["connection"]:
             raise HTTPException(409, "WhatsApp disconnected.")
-        if latest and latest["connection"] == data["connection"]:
-            past_briefs.insert(0, latest)
-            del past_briefs[10:]
-        else:
-            past_briefs.clear()
         latest = {
             "connection": data["connection"], "summary": summary, "items": items,
             "count": len(rows), "created": datetime.now(india).isoformat(),
         }
+        await store.save_brief(account, latest)
         schedule_error = None
         return latest
 
@@ -233,7 +235,7 @@ class LiveQuestion(BaseModel):
 
 @live.post("/chat")
 async def live_chat(request: LiveQuestion):
-    data = await command("inbox")
+    data, _ = await synced_inbox()
     if data.get("connection") != request.connection:
         raise HTTPException(409, "WhatsApp connection changed. Refresh and try again.")
     if not data.get("messages"):
@@ -251,24 +253,24 @@ async def live_chat(request: LiveQuestion):
 
 
 async def morning_schedule():
-    global schedule_error, latest
+    global schedule_error
     last_run = None
     while True:
         now = datetime.now(india)
         try:
-            state = await command("status")
-            if latest and (state.get("connection") != latest["connection"]
-                           or now - datetime.fromisoformat(latest["created"]) >= timedelta(days=1)):
-                latest = {}
-                past_briefs.clear()
-            if not state.get("activeSince"):
+            await store.prune()
+            # Capture even with the dashboard closed.
+            state, _ = await synced_inbox()
+            if schedule_error == DB_ERROR or not state.get("activeSince"):
                 schedule_error = None
-            elif now.hour == 8 and now.minute == 0 and last_run != now.date():
+            if state.get("activeSince") and now.hour == 8 and now.minute == 0 and last_run != now.date():
                 last_run = now.date()
-                if not brief_lock.locked() and (await command("inbox")).get("messages"):
+                if not brief_lock.locked() and state.get("messages"):
                     await live_summary()
         except HTTPException as exc:
             schedule_error = exc.detail
+        except SQLAlchemyError:
+            schedule_error = DB_ERROR
         await asyncio.sleep(20)
 
 
