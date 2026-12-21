@@ -1,0 +1,3 @@
+Run venv/bin/alembic upgrade head from backend before starting the API.
+After changing app/db.py, generate a revision with venv/bin/alembic revision
+--autogenerate -m "describe the change" and review its upgrade and downgrade.
