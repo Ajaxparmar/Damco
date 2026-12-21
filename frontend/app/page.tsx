@@ -638,9 +638,9 @@ export default function Home() {
               your configured AI provider.
             </p>
             <p>
-              Messages stay in memory for up to 24 hours. Disconnecting or
-              restarting clears this inbox. Keep the backend running for the
-              8:00 AM IST brief.
+              Messages and briefs stay available for up to 24 hours in PostgreSQL.
+              Reconnect the same account to see them after a restart. Keep the
+              backend running for the 8:00 AM IST brief.
             </p>
             {control}
           </article>
