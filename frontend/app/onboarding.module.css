@@ -392,9 +392,30 @@
   margin-top: 24px;
   width: 100%;
 }
+.fieldTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 12px;
+}
+.microphone {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 22px;
+  background: #d9f7ef;
+  color: #066852;
+  font-size: 14px;
+  font-weight: 650;
+  padding: 10px 14px;
+}
+.microphone[aria-pressed="true"] {
+  background: #ffe8e6;
+  color: #aa3030;
+}
 .sheet label {
   display: block;
-  margin-top: 18px;
   text-align: left;
   font-size: 14px;
   font-weight: 650;

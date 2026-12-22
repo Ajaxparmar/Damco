@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { inboxState, openingEvent, salutation } from "./agent-greeting";
 import { Companion } from "./companion";
 import { Mic, PhoneOff } from "lucide-react";
 
 type RecordRow = {
+  id: string;
   chat: string;
   sender: string;
   group: boolean;
@@ -12,17 +14,42 @@ type RecordRow = {
   timestamp: number;
 };
 type Snapshot = {
+  connection?: string;
+  activeSince?: number;
+  synced?: number;
   messages?: RecordRow[];
-  brief?: { created: string; summary: string };
+  brief?: {
+    created: string;
+    summary: string;
+    count: number;
+    items: { kind: string; ids: string[] }[];
+  };
 };
 type Call = { type: string; name: string; call_id: string; arguments: string };
 
 // The dashboard already polls FastAPI. Only return the requested fields to voice.
-function lookup(call: Call, inbox: Snapshot) {
+async function lookup(call: Call, inbox: Snapshot, signal: AbortSignal) {
+  if (call.name === "brief_chat") {
+    if (!inbox.connection) return { error: "WhatsApp disconnected." };
+    const args = JSON.parse(call.arguments);
+    const api = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8001";
+    const response = await fetch(api + "/agents/live/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        connection: inbox.connection,
+        brief_chat: args.chat ?? "",
+        question: args.question || "Summarize this chat",
+      }),
+      signal,
+    });
+    if (!response.ok) return { error: "Could not prepare this chat brief." };
+    return response.json();
+  }
   if (call.name === "get_brief")
-    return inbox.brief
+    return inbox.brief && !["unreviewed", "empty"].includes(inboxState(inbox))
       ? { created: inbox.brief.created, summary: inbox.brief.summary }
-      : { info: "No brief generated yet. Check recent messages." };
+      : { info: "No current brief. Check recent messages with find_messages." };
   if (call.name !== "find_messages") return { error: "Unknown tool" };
   const args = JSON.parse(call.arguments);
   const matches = (value: string, filter: unknown) =>
@@ -134,15 +161,18 @@ function Ribbon({
 
 export function Voice({
   name,
+  onStart,
   inbox,
   onTranscript,
 }: {
   name?: string;
+  onStart: () => void;
   inbox: Snapshot;
   onTranscript: (id: string, text: string, done: boolean) => void;
 }) {
   const streams = useRef<AnalyserNode[]>([]);
-  const available = !!inbox.messages?.length;
+  const available =
+    !!inbox.connection && (!!inbox.activeSince || !!inbox.messages?.length);
   const panel = useRef<HTMLDivElement>(null);
   const current = useRef(inbox);
   useEffect(() => {
@@ -167,6 +197,7 @@ export function Voice({
 
   async function start() {
     if (session.current) return;
+    onStart();
     const controller = new AbortController();
     session.current = controller;
     const { signal } = controller;
@@ -252,10 +283,13 @@ export function Voice({
       channel.onopen = () => {
         if (signal.aborted) return;
         clearTimeout(timeout);
-        setStatus("Listening");
+        setStatus("Greeting you…");
+        channel.send(
+          JSON.stringify(openingEvent(name ?? "", current.current, new Date())),
+        );
       };
       channel.onclose = () => stop("Voice disconnected.");
-      channel.onmessage = ({ data }) => {
+      channel.onmessage = async ({ data }) => {
         if (signal.aborted) return;
         const event = JSON.parse(data);
         if (event.type === "response.output_audio_transcript.delta") {
@@ -299,10 +333,11 @@ export function Voice({
         for (const call of calls) {
           let output;
           try {
-            output = lookup(call, current.current);
+            output = await lookup(call, current.current, signal);
           } catch {
-            output = { error: "Invalid search parameters" };
+            output = { error: "Could not retrieve the requested information." };
           }
+          if (signal.aborted || channel.readyState !== "open") return;
           channel.send(
             JSON.stringify({
               type: "conversation.item.create",
@@ -343,13 +378,14 @@ export function Voice({
     }
   }
 
+  const hello = inbox.synced ? salutation(new Date(inbox.synced)) : "Hello";
   return (
     <div ref={panel} className="voice-launch">
       <div className="voice-hero">
         {status ? <Ribbon streams={streams} active /> : <Companion />}
       </div>
       <h1 className="voice-title" aria-live="polite">
-        {status || (name ? `Hello, ${name}` : "Meet Damco")}
+        {status || (name ? `${hello}, ${name}` : "Meet Damco")}
       </h1>
       <div className="voice-controls">
         {status ? (
@@ -371,7 +407,7 @@ export function Voice({
         {error && <p role="alert">{error}</p>}
         <p className="voice-note">
           {!available ? (
-            "Voice unlocks when your first message arrives."
+            "Connect WhatsApp and activate the agent to start voice."
           ) : (
             <>
               AI voice shares audio and requested chats with OpenAI.

@@ -1,46 +1,25 @@
 "use client";
 
-import {
-  useImperativeHandle,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
+import { useImperativeHandle, useEffect, useRef, useState } from "react";
 import Onboarding, { type Profile } from "./onboarding";
 import { Voice } from "./voice";
+import { inboxState, salutation, greeting } from "./agent-greeting";
+import { useGreeting } from "./use-greeting";
 import {
   AudioLines,
   CalendarDays,
-  History,
   Menu,
-  MessageCircle,
   MessagesSquare,
   Mic,
   Send,
-  Settings,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 const api = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8001";
-const pages = [
-  "Today's brief",
-  "Chats",
-  "Ask the agent",
-  "Past briefs",
-  "Settings",
-  "Voice",
-];
-const pageIcons = [
-  CalendarDays,
-  MessagesSquare,
-  MessageCircle,
-  History,
-  Settings,
-  Mic,
-];
+const pages = ["Today's brief", "Chats", "Voice"];
+const pageIcons = [CalendarDays, MessagesSquare, Mic];
 
 type Message = {
   id: string;
@@ -78,11 +57,6 @@ type Turn = {
 };
 type Transcript = (id: string, text: string, done: boolean) => void;
 
-// Keep the model's required citations separate from the conversational answer.
-const chatFormat = `Answer directly in one short plain sentence by default. Combine repeated updates into the latest clear request. Skip introductions, reasoning, bullets, markdown and reference numbers. Include times, quotes, history or extra detail in the answer only when asked. Put all supporting citations below a separate line containing exactly [SOURCES].
-
-Question: `;
-
 function time(stamp: number, day = false) {
   return new Date(stamp).toLocaleString("en-US", {
     timeZone: "Asia/Kolkata",
@@ -115,6 +89,9 @@ async function request(path: string, body?: object) {
 
 function AgentChat({
   initialQuestion,
+  opening,
+  selectedChat,
+  briefAction,
   transcript,
   connection,
   available,
@@ -122,6 +99,9 @@ function AgentChat({
   close,
 }: {
   initialQuestion: string;
+  opening?: string;
+  selectedChat?: string;
+  briefAction: React.RefObject<(() => void) | null>;
   transcript: React.RefObject<Transcript | null>;
   connection?: string;
   available: boolean;
@@ -157,25 +137,32 @@ function AgentChat({
   useEffect(() => {
     end.current?.scrollIntoView({ block: "nearest" });
   }, [history, pending, open]);
-  async function ask(event: FormEvent) {
-    event.preventDefault();
-    const text = question.trim();
+  useImperativeHandle(briefAction, () => () => {
+    if (selectedChat) void ask(true);
+  });
+  async function ask(brief = false) {
+    const text = brief ? "Brief this chat" : question.trim();
     if (!available || !text || pending) return;
     setError("");
-    setQuestion("");
+    if (!brief) setQuestion("");
     setPending(text);
     try {
       const { reply: response } = await request("/agents/live/chat", {
         connection,
-        question: chatFormat + text,
-        history: history.filter((turn) => !turn.voiceId).slice(-5),
+        question: text,
+        chat_id: selectedChat,
+        brief_chat: brief ? "" : undefined,
+        history:
+          !history.length && opening
+            ? [{ question: "Start the agent", reply: opening }]
+            : history.filter((turn) => !turn.voiceId).slice(-5),
       });
       const reply = response.split("[SOURCES]")[0].trim();
       if (!reply) throw new Error("Please ask again.");
       setHistory((previous) => [...previous, { question: text, reply }]);
     } catch (err) {
       setError((err as Error).message);
-      setQuestion(text);
+      if (!brief) setQuestion(text);
     } finally {
       setPending("");
     }
@@ -192,9 +179,10 @@ function AgentChat({
       <div className="conversation" aria-live="polite">
         {!history.length && !pending && (
           <p className="hint">
-            {available
-              ? "Ask about any captured message, even before refreshing your brief."
-              : "Once messages arrive, ask about decisions, deadlines or replies."}
+            {opening ??
+              (available
+                ? "Try “Summarize my chat with Priya” or ask about any captured message."
+                : "Once messages arrive, ask about decisions, deadlines or replies.")}
           </p>
         )}
         {history.map((turn, i) => (
@@ -228,12 +216,17 @@ function AgentChat({
           </button>
         ))}
       </div>
-      <form onSubmit={ask}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void ask();
+        }}
+      >
         <Input
           id="question"
           placeholder="Ask anything about your chats"
           aria-label="Question"
-          maxLength={2000 - chatFormat.length}
+          maxLength={2000}
           value={question}
           disabled={!!pending}
           onChange={(e) => setQuestion(e.target.value)}
@@ -253,6 +246,8 @@ function AgentChat({
 export default function Home() {
   const [inbox, setInbox] = useState<Inbox>({ status: "loading" });
   const [setup, setSetup] = useState<"welcome" | "pair" | "done">("welcome");
+  const voice = useGreeting(setup === "welcome");
+  const stopGreeting = voice.stop;
   const firstLoad = useRef(true);
   const [profile, setProfile] = useState<Profile>();
   const currentProfile =
@@ -260,6 +255,7 @@ export default function Home() {
   const [page, setPage] = useState("Voice");
   const [menu, setMenu] = useState(false);
   const transcript = useRef<Transcript | null>(null);
+  const briefAction = useRef<(() => void) | null>(null);
   const voicePage = page === "Voice";
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState("");
@@ -285,6 +281,7 @@ export default function Home() {
                 prompt: "",
                 connection: data.connection,
               });
+              stopGreeting();
               setSetup("done");
             }
           } catch {
@@ -303,10 +300,12 @@ export default function Home() {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [busy, setup]);
+  }, [busy, setup, stopGreeting]);
   const { brief, status, synced } = inbox;
   const ready = status === "ready";
   const active = !!inbox.activeSince;
+  const review = inboxState(inbox);
+  const hello = synced ? salutation(new Date(synced)) : "Hello";
   const messages = inbox.messages || [];
   // A contact and a group can share a display name. Group by WhatsApp ID.
   const chats = new Map<string, Message>();
@@ -328,6 +327,13 @@ export default function Home() {
     if (source && !source.ids.includes(message.id)) continue;
     thread.push(message);
   }
+  const sourceChats = new Set(
+    messages.filter((m) => source?.ids.includes(m.id)).map((m) => m.chatId),
+  );
+  const selectedChat =
+    page === "Chats"
+      ? chat || (sourceChats.size === 1 ? [...sourceChats][0] : undefined)
+      : undefined;
   const showThread = !!chat || !!source;
   const visible = (
     showThread
@@ -336,11 +342,21 @@ export default function Home() {
   )
     .reverse()
     .sort((a, b) => b.timestamp - a.timestamp);
-  const items = brief?.items || [];
-  const attention = items.filter(
-    (i) => i.kind === "Urgent" || i.kind === "Reply needed",
-  );
-
+  const days = new Map<string, Brief[]>();
+  const history = [...(brief ? [brief] : []), ...(inbox.past ?? [])];
+  for (const entry of history.sort(
+    (a, b) => Date.parse(b.created) - Date.parse(a.created),
+  )) {
+    const day = new Date(entry.created).toLocaleDateString("en-GB", {
+      timeZone: "Asia/Kolkata",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+    const entries = days.get(day) ?? [];
+    entries.push(entry);
+    days.set(day, entries);
+  }
   const working = busy === "summary" || inbox.generating;
   const date = synced
     ? new Date(synced).toLocaleDateString("en-GB", {
@@ -352,11 +368,6 @@ export default function Home() {
     : "";
   function navigate(name: string, item?: Item) {
     setMenu(false);
-    if (name === "Ask the agent") {
-      setOpen(!voicePage);
-      document.getElementById("question")?.focus();
-      return;
-    }
     setPage(name);
     setOpen(false);
     setQuery("");
@@ -368,45 +379,64 @@ export default function Home() {
     setError("");
     setBusy(name);
     try {
-      await request(
+      const result = await request(
         name === "summary" ? "/agents/live/summary" : "/whatsapp/" + name,
         {},
       );
+      if (
+        name === "activate" &&
+        result.activeSince &&
+        result.connection === inbox.connection
+      ) {
+        void voice.play("personal", currentProfile?.name ?? "", review);
+      }
+      if (name === "pause") voice.stop();
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy("");
     }
   }
-  function cards(list: Item[]) {
-    return list.map((item, index) => {
-      const count = messages.filter((m) => item.ids.includes(m.id)).length;
-      return (
-        <article className="paper" key={index}>
-          <div className="tags">
-            {["Urgent", "Reply needed"].includes(item.kind) && (
-              <span className={item.kind === "Urgent" ? "urgent" : "reply"}>
-                {item.kind}
-              </span>
-            )}
-            <span>{item.chat}</span>
-          </div>
-          <h3>{item.title}</h3>
-          {item.detail && <p>{item.detail}</p>}
-          {count ? (
-            <button className="link" onClick={() => navigate("Chats", item)}>
-              View {count} {count === 1 ? "message" : "messages"}
-            </button>
-          ) : (
-            <small>Messages expired</small>
-          )}
-        </article>
-      );
-    });
+  function points(entry: Brief) {
+    if (!entry.items.length) return <p>{entry.summary || "No highlights."}</p>;
+    return (
+      <ul>
+        {entry.items.map((item, index) => {
+          const available = messages.some((m) => item.ids.includes(m.id));
+          const priority = ["Urgent", "Reply needed"].includes(item.kind);
+          return (
+            <li key={index}>
+              {priority && <strong className="priority">{item.kind} · </strong>}
+              {available ? (
+                <button
+                  className="link"
+                  onClick={() => navigate("Chats", item)}
+                >
+                  {item.chat}
+                </button>
+              ) : (
+                <strong>{item.chat}</strong>
+              )}
+              {" — "}
+              {item.title}
+              {item.detail && item.detail !== item.title && (
+                <>
+                  {/[.!?]$/.test(item.title) ? " " : ". "}
+                  {item.detail}
+                </>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    );
   }
   if (setup !== "done") {
     return (
       <Onboarding
+        voice={voice}
+        review={review}
+        hello={hello}
         api={api}
         status={status}
         connection={inbox.connection}
@@ -425,6 +455,7 @@ export default function Home() {
             setProfile(details);
             setPage("Voice");
           }
+          if (!details) voice.stop();
           setMenu(false);
           setOpen(false);
           setSetup("done");
@@ -512,6 +543,7 @@ export default function Home() {
               </span>
             )}
             <Voice
+              onStart={stopGreeting}
               name={currentProfile?.name}
               key={inbox.connection || "offline"}
               inbox={inbox}
@@ -532,8 +564,8 @@ export default function Home() {
               <h1>
                 {page === pages[0]
                   ? currentProfile
-                    ? `Hello, ${currentProfile.name}`
-                    : "Good morning"
+                    ? `${hello}, ${currentProfile.name}`
+                    : hello
                   : page}
               </h1>
               <p>
@@ -569,14 +601,36 @@ export default function Home() {
               <button className="paper" onClick={() => navigate("Chats")}>
                 <b>{messages.length}</b>new messages
               </button>
-              <button
-                className="paper"
-                onClick={() => navigate("Past briefs")}
-                disabled={!brief}
-              >
-                <b>{brief ? attention.length : "—"}</b>need to know
-              </button>
             </div>
+            <h2>Daily briefs</h2>
+            {Array.from(days, ([day, [latest, ...earlier]]) => (
+              <article className="paper daily-brief" key={day}>
+                <div className="brief-heading">
+                  <h3>{day}</h3>
+                  <time dateTime={latest.created}>
+                    {time(Date.parse(latest.created))} IST
+                  </time>
+                </div>
+                {points(latest)}
+                {earlier.map((entry) => (
+                  <details key={entry.created}>
+                    <summary>
+                      Earlier brief · {time(Date.parse(entry.created))} IST
+                    </summary>
+                    {points(entry)}
+                  </details>
+                ))}
+              </article>
+            ))}
+            {!days.size && active && (
+              <p className="paper">
+                {working
+                  ? "Preparing your brief…"
+                  : messages.length
+                    ? "Select Refresh brief to see the highlights."
+                    : "Your first brief will appear here once messages arrive and a brief is generated."}
+              </p>
+            )}
             {!active && (
               <article className="paper notice">
                 <h3>
@@ -591,20 +645,17 @@ export default function Home() {
                     ? "Activate to capture new personal and group messages, including your replies. Briefs and questions send captured content to your configured AI provider."
                     : status === "offline"
                       ? "Start the FastAPI server on port 8001."
-                      : "Scan the QR code in the pairing tab, then return here to activate the agent."}
+                      : "Select Connect WhatsApp and scan the QR code to get started."}
                 </p>
               </article>
             )}
-            {brief && (
-              <>
-                <h2>Needs you now</h2>
-                {attention.length ? (
-                  cards(attention)
-                ) : (
-                  <p>No open requests in this brief.</p>
-                )}
-              </>
-            )}
+            <div className="brief-footer">
+              <small>Briefs are available for up to 24 hours.</small>
+              {active && control}
+              <Button variant="outline" onClick={() => setSetup("welcome")}>
+                Replay welcome
+              </Button>
+            </div>
           </>
         )}
         {page === "Chats" && (
@@ -633,6 +684,17 @@ export default function Home() {
                   Show all chats
                 </button>
               </div>
+            )}
+            {selectedChat && chats.has(selectedChat) && (
+              <Button
+                className="green mt-3"
+                onClick={() => {
+                  setOpen(true);
+                  briefAction.current?.();
+                }}
+              >
+                Brief this chat
+              </Button>
             )}
             <div className="filters">
               <Input
@@ -694,56 +756,15 @@ export default function Home() {
             </div>
           </>
         )}
-        {page === "Past briefs" && (
-          <>
-            {brief && (
-              <>
-                <h2>Latest brief · {time(Date.parse(brief.created), true)}</h2>
-                {cards([
-                  ...attention,
-                  ...items.filter((item) => !attention.includes(item)),
-                ])}
-              </>
-            )}
-            {!brief && !inbox.past?.length && (
-              <p className="paper notice">
-                Earlier briefs from this connection appear here for up to 24
-                hours.
-              </p>
-            )}
-            {inbox.past?.map((b) => (
-              <details className="paper notice" key={b.created}>
-                <summary>
-                  {time(Date.parse(b.created), true)} · {b.count} messages
-                </summary>
-                {cards(b.items)}
-              </details>
-            ))}
-          </>
-        )}
-        {page === "Settings" && (
-          <article className="paper notice">
-            <h3>WhatsApp · {status}</h3>
-            <p>
-              While active, the agent captures new group and personal messages,
-              including your replies. Briefs and chat questions send content to
-              your configured AI provider.
-            </p>
-            <p>
-              Messages and briefs stay available for up to 24 hours in
-              PostgreSQL. Reconnect the same account to see them after a
-              restart. Keep the backend running for the 8:00 AM IST brief.
-            </p>
-            <div className="flex gap-2 flex-wrap">
-              {control}
-              <Button variant="outline" onClick={() => setSetup("welcome")}>
-                Replay welcome
-              </Button>
-            </div>
-          </article>
-        )}
       </main>
       <AgentChat
+        opening={
+          active && synced
+            ? greeting(currentProfile?.name ?? "", review, new Date(synced))
+            : undefined
+        }
+        briefAction={briefAction}
+        selectedChat={selectedChat}
         initialQuestion={currentProfile?.prompt ?? ""}
         transcript={transcript}
         key={inbox.connection || "offline"}

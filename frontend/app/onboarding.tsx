@@ -2,14 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
+import { useDictation } from "./use-dictation";
 import { Companion } from "./companion";
-import { useGreeting } from "./use-greeting";
+import type { InboxState } from "./agent-greeting";
+import type { useGreeting } from "./use-greeting";
 import {
   ArrowRight,
   AudioLines,
   Check,
   LoaderCircle,
   LockKeyhole,
+  Mic,
+  Square,
   Play,
   RefreshCw,
   ScanLine,
@@ -22,6 +26,9 @@ import styles from "./onboarding.module.css";
 export type Profile = { name: string; prompt: string; connection: string };
 type Step = "welcome" | "pair" | "success" | "profile" | "hello";
 type Props = {
+  voice: ReturnType<typeof useGreeting>;
+  review: InboxState;
+  hello: string;
   api: string;
   status: string;
   connection?: string;
@@ -157,6 +164,9 @@ function Pairing({ api, retry }: { api: string; retry: () => void }) {
 }
 
 export default function Onboarding({
+  voice,
+  review,
+  hello,
   api,
   status,
   connection,
@@ -172,18 +182,55 @@ export default function Onboarding({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
-  const voice = useGreeting(!startPairing);
   const { play, sound, stop } = voice;
   const ready = status === "ready" && !!connection;
   const clip =
     step === "hello"
       ? "personal"
-      : step === "success" || step === "profile"
-        ? "connected"
-        : "welcome";
+      : step === "profile" && name.trim()
+        ? "question"
+        : step === "success" || step === "profile"
+          ? "connected"
+          : "welcome";
 
   const modal = step !== "welcome";
   const lost = step !== "pair" && modal && (!ready || connection !== link);
+
+  const dictation = useDictation(step === "profile" && !lost);
+  function microphone(field: "name" | "question") {
+    const selected = dictation.active === field;
+    const recording = selected && dictation.recording;
+    const label =
+      field === "name" ? "Speak your name" : "Speak your first question";
+    return (
+      <button
+        type="button"
+        className={styles.microphone}
+        aria-pressed={recording}
+        aria-label={recording ? "Stop recording" : label}
+        disabled={!!dictation.active && !recording}
+        onClick={() => {
+          voice.pause();
+          void dictation.record(field, (value) => {
+            if (field === "question") setPrompt(value);
+            else {
+              setName(value);
+              if (sound && !prompt.trim()) void play("question");
+            }
+          });
+        }}
+      >
+        {recording ? (
+          <Square size={16} fill="currentColor" />
+        ) : selected ? (
+          <LoaderCircle className={styles.loader} size={18} />
+        ) : (
+          <Mic size={19} />
+        )}
+        {recording ? "Stop" : "Speak"}
+      </button>
+    );
+  }
 
   useEffect(() => {
     if (lost) {
@@ -237,7 +284,6 @@ export default function Onboarding({
         if (!response.ok || (await response.json()).connection !== link)
           throw new Error();
       }
-      voice.stop();
       finish({ name: name.trim(), prompt: prompt.trim(), connection: link });
     } catch {
       setError(
@@ -253,7 +299,7 @@ export default function Onboarding({
         <button
           className={styles.sound}
           type="button"
-          onClick={() => play(clip, name.trim())}
+          onClick={() => play(clip, name.trim(), review)}
         >
           <Play size={15} />{" "}
           {voice.state === "error"
@@ -267,7 +313,7 @@ export default function Onboarding({
         className={styles.sound}
         type="button"
         aria-label={sound ? "Mute greetings" : "Enable greetings"}
-        onClick={() => voice.toggle(clip, name.trim())}
+        onClick={() => voice.toggle(clip, name.trim(), review)}
       >
         {!sound ? (
           <VolumeX size={21} />
@@ -324,7 +370,7 @@ export default function Onboarding({
         }}
       >
         <div className={styles.tools}>
-          {lost ? <span /> : soundButton}
+          {lost || dictation.active ? <span /> : soundButton}
           <button aria-label="Close setup" disabled={busy} onClick={close}>
             <X size={20} />
           </button>
@@ -364,8 +410,8 @@ export default function Onboarding({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!name.trim()) return;
-                if (sound) void play("personal", name.trim());
+                if (!name.trim() || dictation.active) return;
+                if (sound) void play("personal", name.trim(), review);
                 setStep("hello");
               }}
             >
@@ -373,34 +419,49 @@ export default function Onboarding({
                 <Check size={16} /> WhatsApp connected
               </div>
               <h2 id="setup-title">What should I call you?</h2>
-              <label>
-                Your name
-                <input
-                  required
-                  maxLength={50}
-                  pattern={String.raw`[\p{L}\p{M} .’'\-]*\p{L}[\p{L}\p{M} .’'\-]*`}
-                  title="Use letters, spaces, periods, apostrophes or hyphens"
-                  autoComplete="given-name"
-                  placeholder="e.g. Ajay"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
-              <label>
-                First question <small>Optional</small>
-                <textarea
-                  maxLength={500}
-                  rows={3}
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  placeholder="Which messages need a reply today?"
-                />
-              </label>
+              <div className={styles.fieldTitle}>
+                <label htmlFor="profile-name">Your name</label>
+                {microphone("name")}
+              </div>
+              <input
+                id="profile-name"
+                readOnly={dictation.active === "name"}
+                required
+                maxLength={50}
+                pattern={String.raw`[\p{L}\p{M} .’'\-]*\p{L}[\p{L}\p{M} .’'\-]*`}
+                title="Use letters, spaces, periods, apostrophes or hyphens"
+                autoComplete="given-name"
+                placeholder="e.g. Ajay"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <div className={styles.fieldTitle}>
+                <label htmlFor="profile-question">
+                  First question <small>Optional</small>
+                </label>
+                {microphone("question")}
+              </div>
+              <textarea
+                id="profile-question"
+                readOnly={dictation.active === "question"}
+                maxLength={500}
+                rows={3}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="Which messages need a reply today?"
+              />
+              {dictation.active && <p role="status">{dictation.phase}</p>}
+              {dictation.error && <p role="alert">{dictation.error}</p>}
               <p className={styles.fine}>
-                Your question stays in the chat box until you send it.{" "}
-                {sound && "Your name goes to OpenAI for the voice greeting."}
+                OpenAI transcribes recordings. Your question stays a draft until
+                you send it.{" "}
+                {sound &&
+                  "OpenAI uses your name and inbox status for the greeting."}
               </p>
-              <button disabled={!name.trim()} className={styles.primary}>
+              <button
+                disabled={!name.trim() || !!dictation.active}
+                className={styles.primary}
+              >
                 Continue <ArrowRight />
               </button>
             </form>
@@ -424,7 +485,9 @@ export default function Onboarding({
                       ""
                     ))}
                 </div>
-                <h2 id="setup-title">Welcome, {name.trim()}!</h2>
+                <h2 id="setup-title">
+                  {hello}, {name.trim()}!
+                </h2>
                 <p>
                   I’m Damco, your WhatsApp AI agent. I’m here to help you catch
                   up, find important messages, and plan your day.

@@ -258,7 +258,6 @@ select {
 .green:hover {
   background: #166534;
 }
-.stats,
 .decisions,
 .filters {
   display: grid;
@@ -281,8 +280,62 @@ select {
 .stats button:hover {
   border-color: #86c99a;
 }
-.stats button:last-child b {
-  color: #b91c1c;
+.stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.stats button:last-child b,
+.daily-brief li::marker {
+  color: var(--green);
+}
+.brief-heading,
+.brief-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.brief-heading time,
+.brief-footer small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.brief-heading h3,
+.brief-footer small {
+  margin-right: auto;
+}
+.daily-brief ul {
+  list-style: disc;
+  padding-left: 18px;
+}
+.daily-brief li {
+  margin: 8px 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.daily-brief .link {
+  font-size: inherit;
+  font-weight: 650;
+  text-align: left;
+}
+.daily-brief .priority {
+  color: #a43b24;
+}
+.daily-brief details {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 10px;
+}
+.daily-brief summary {
+  cursor: pointer;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+}
+.brief-footer {
+  margin-top: 16px;
+  padding-bottom: 16px;
 }
 .workspace h2 {
   text-transform: uppercase;

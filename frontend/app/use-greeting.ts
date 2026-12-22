@@ -1,13 +1,19 @@
 "use client";
 
+import { salutation, type InboxState } from "./agent-greeting";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-type Clip = "welcome" | "connected" | "personal";
+type Clip = "welcome" | "connected" | "question" | "personal";
 type Playback = "loading" | "playing" | "ended" | "blocked" | "error";
 
-// The two fixed clips were recorded with the same Realtime voice as live chat.
+// The fixed clips were recorded with the same Realtime voice as live chat.
 // Decode the personalized response as 24 kHz mono signed PCM16.
-async function loadClip(context: AudioContext, clip: Clip, name: string) {
+async function loadClip(
+  context: AudioContext,
+  clip: Clip,
+  name: string,
+  inboxState: InboxState,
+) {
   if (clip !== "personal") {
     const response = await fetch(`/voice/${clip}.wav`, { cache: "no-cache" });
     if (!response.ok) throw new Error("Greeting unavailable");
@@ -16,7 +22,7 @@ async function loadClip(context: AudioContext, clip: Clip, name: string) {
   const response = await fetch("/api/voice/greeting", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, inboxState }),
     signal: AbortSignal.timeout(25000),
   });
   if (!response.ok) throw new Error("Personal greeting unavailable");
@@ -45,11 +51,14 @@ export function useGreeting(autoplay: boolean) {
   }, []);
 
   const play = useCallback(
-    async (clip: Clip, name = "") => {
+    async (clip: Clip, name = "", inboxState: InboxState = "empty") => {
       if (muted.current) return;
       stop();
       const id = request.current;
-      const key = clip === "personal" ? name + ":personal" : clip;
+      const key =
+        clip === "personal"
+          ? JSON.stringify([name, inboxState, salutation(new Date())])
+          : clip;
       setState("loading");
       try {
         const context = (ctx.current ??= new AudioContext());
@@ -66,7 +75,7 @@ export function useGreeting(autoplay: boolean) {
           }
         }
         const clipData =
-          cache.current.get(key) ?? loadClip(context, clip, name);
+          cache.current.get(key) ?? loadClip(context, clip, name, inboxState);
         cache.current.set(key, clipData);
         const buffer = await clipData;
         if (id !== request.current) return;
@@ -92,21 +101,24 @@ export function useGreeting(autoplay: boolean) {
 
   useEffect(() => {
     const timer = autoplay ? setTimeout(() => play("welcome"), 100) : undefined;
+    return () => clearTimeout(timer);
+  }, [autoplay, play]);
+
+  useEffect(() => {
     window.addEventListener("pagehide", stop);
     return () => {
-      clearTimeout(timer);
       window.removeEventListener("pagehide", stop);
       stop();
       void ctx.current?.close();
       ctx.current = null;
     };
-  }, [autoplay, play, stop]);
+  }, [stop]);
 
-  function toggle(clip: Clip, name: string) {
+  function toggle(clip: Clip, name: string, inboxState: InboxState) {
     muted.current = sound;
     setSound(!sound);
     if (sound) stop();
-    else void play(clip, name);
+    else void play(clip, name, inboxState);
   }
   function pause() {
     stop();

@@ -1,3 +1,4 @@
+import { greeting } from "../../../agent-greeting";
 import WebSocket from "ws";
 import { localDashboard, model, serverKey, voice } from "../shared";
 
@@ -58,16 +59,24 @@ export async function POST(request: Request) {
     return new Response(null, { status: 415 });
   const body = await request.json().catch(() => null);
   const name = typeof body?.name === "string" ? body.name.trim() : "";
-  if (!/^[\p{L}\p{M} .’'-]{1,50}$/u.test(name) || !/\p{L}/u.test(name))
+  const state = body?.inboxState ?? "empty";
+  if (
+    state !== "empty" &&
+    state !== "important" &&
+    state !== "unreviewed" &&
+    state !== "routine"
+  )
+    return new Response(null, { status: 400 });
+  if (
+    name &&
+    (!/^[\p{L}\p{M} .’'-]{1,50}$/u.test(name) || !/\p{L}/u.test(name))
+  )
     return new Response(null, { status: 400 });
 
   const key = await serverKey();
   if (!key) return new Response(null, { status: 503 });
   try {
-    const audio = await renderAudio(
-      key,
-      `Welcome, ${name}, to Damco! I’m your WhatsApp AI agent. I’m here to help you catch up, find important messages, and plan your day.`,
-    );
+    const audio = await renderAudio(key, greeting(name, state, new Date()));
     return new Response(new Uint8Array(audio), {
       headers: { "Content-Type": "audio/pcm", "Cache-Control": "no-store" },
     });
