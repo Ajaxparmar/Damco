@@ -10,6 +10,7 @@ process.umask(0o077);
 const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 let client;
 let status = "disconnected";
+let reason;
 let qr = null;
 let activeSince = 0;
 let connection = null;
@@ -78,7 +79,7 @@ async function connect() {
   });
   client = current;
 
-  function update(state, code = null) {
+  function update(state, code = null, failure) {
     if (current !== client) return;
     if (state !== "ready") {
       activeSince = 0;
@@ -88,6 +89,7 @@ async function connect() {
       connection = require("node:crypto").randomUUID();
     }
     status = state;
+    reason = failure;
     qr = code;
   }
 
@@ -106,7 +108,8 @@ async function connect() {
       error.name,
       error.message.split("\n")[0],
     );
-    update("error");
+    const busy = /browser is already running|ProcessSingleton|SingletonLock/i.test(error.message);
+    update("error", null, busy ? "profile_busy" : "startup_failed");
   });
 }
 
@@ -147,8 +150,19 @@ async function handle(command) {
         })),
     };
   }
-  return { status, connection, activeSince };
+  return { status, connection, activeSince, reason };
 }
+
+let closing = false;
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  await client?.destroy().catch(() => {});
+  process.exit(0);
+}
+
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);
 
 async function run() {
   const input = readline.createInterface({ input: process.stdin });
@@ -159,8 +173,7 @@ async function run() {
       process.stdout.write('{"error":"WhatsApp request failed"}\n');
     }
   }
-  await client?.destroy().catch(() => {});
-  process.exit(0);
+  await shutdown();
 }
 
 run();

@@ -1,20 +1,10 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { parseEnv } from "node:util";
-
-// Local development shares the backend's key without exposing it to the browser.
-async function serverKey() {
-  if (process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY;
-  const path = resolve(process.cwd(), "../backend/.env");
-  const env = await readFile(path, "utf8").catch(() => "");
-  return parseEnv(env).OPENAI_API_KEY;
-}
+import { localDashboard, serverKey, model, voice } from "./shared";
 
 const session = {
   type: "realtime",
-  model: process.env.OPENAI_REALTIME_MODEL || "gpt-realtime-2.1",
-  audio: { output: { voice: "marin" } },
-  instructions: `You are Morning Brief, a read-only WhatsApp assistant.
+  model,
+  audio: { output: { voice } },
+  instructions: `You are Damco, a read-only WhatsApp assistant.
 Speak naturally in the user's language, including Hindi or Hinglish. Default to one short sentence.
 Only give times, quotes, or more detail when asked. Never read internal IDs aloud.
 Use get_brief for a morning summary or pending tasks, then check recent messages if needed.
@@ -57,12 +47,7 @@ Never send messages or claim to perform actions. You may draft a reply.`,
 };
 
 export async function POST(request: Request) {
-  const host = request.headers.get("host");
-  if (
-    !host ||
-    !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ||
-    request.headers.get("origin") !== "http://" + host
-  ) {
+  if (!localDashboard(request)) {
     return new Response("Voice is available on the local dashboard only.", {
       status: 403,
     });

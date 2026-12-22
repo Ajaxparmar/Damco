@@ -7,8 +7,20 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import Onboarding, { type Profile } from "./onboarding";
 import { Voice } from "./voice";
-import { Menu, Send, X } from "lucide-react";
+import {
+  AudioLines,
+  CalendarDays,
+  History,
+  Menu,
+  MessageCircle,
+  MessagesSquare,
+  Mic,
+  Send,
+  Settings,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -21,6 +33,15 @@ const pages = [
   "Settings",
   "Voice",
 ];
+const pageIcons = [
+  CalendarDays,
+  MessagesSquare,
+  MessageCircle,
+  History,
+  Settings,
+  Mic,
+];
+
 type Message = {
   id: string;
   chatId: string;
@@ -93,12 +114,14 @@ async function request(path: string, body?: object) {
 }
 
 function AgentChat({
+  initialQuestion,
   transcript,
   connection,
   available,
   open,
   close,
 }: {
+  initialQuestion: string;
   transcript: React.RefObject<Transcript | null>;
   connection?: string;
   available: boolean;
@@ -106,7 +129,7 @@ function AgentChat({
   close: () => void;
 }) {
   const [history, setHistory] = useState<Turn[]>([]);
-  const [question, setQuestion] = useState("");
+  const [question, setQuestion] = useState(initialQuestion);
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const end = useRef<HTMLDivElement>(null);
@@ -212,7 +235,7 @@ function AgentChat({
           aria-label="Question"
           maxLength={2000 - chatFormat.length}
           value={question}
-          disabled={!available || !!pending}
+          disabled={!!pending}
           onChange={(e) => setQuestion(e.target.value)}
         />
         <Button
@@ -229,6 +252,11 @@ function AgentChat({
 
 export default function Home() {
   const [inbox, setInbox] = useState<Inbox>({ status: "loading" });
+  const [setup, setSetup] = useState<"welcome" | "pair" | "done">("welcome");
+  const firstLoad = useRef(true);
+  const [profile, setProfile] = useState<Profile>();
+  const currentProfile =
+    profile?.connection === inbox.connection ? profile : undefined;
   const [page, setPage] = useState("Voice");
   const [menu, setMenu] = useState(false);
   const transcript = useRef<Transcript | null>(null);
@@ -245,18 +273,37 @@ export default function Home() {
     async function refresh() {
       try {
         const data = await request("/agents/live/inbox");
-        if (!stopped) setInbox({ ...data, synced: Date.now() });
+        if (stopped) return;
+        if (firstLoad.current && data.status === "ready" && data.connection) {
+          try {
+            const saved = sessionStorage.getItem(
+              "damco-name:" + data.connection,
+            );
+            if (saved) {
+              setProfile({
+                name: saved,
+                prompt: "",
+                connection: data.connection,
+              });
+              setSetup("done");
+            }
+          } catch {
+            // Storage can be disabled in private browsing.
+          }
+        }
+        firstLoad.current = false;
+        setInbox({ ...data, synced: Date.now() });
       } catch {
         if (!stopped) setInbox({ status: "offline" });
       }
-      if (!stopped) timer = setTimeout(refresh, 3000);
+      if (!stopped) timer = setTimeout(refresh, setup === "done" ? 3000 : 1500);
     }
     refresh();
     return () => {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [busy]);
+  }, [busy, setup]);
   const { brief, status, synced } = inbox;
   const ready = status === "ready";
   const active = !!inbox.activeSince;
@@ -357,6 +404,34 @@ export default function Home() {
       );
     });
   }
+  if (setup !== "done") {
+    return (
+      <Onboarding
+        api={api}
+        status={status}
+        connection={inbox.connection}
+        active={active}
+        startPairing={setup === "pair"}
+        finish={(details) => {
+          if (details) {
+            try {
+              sessionStorage.setItem(
+                "damco-name:" + details.connection,
+                details.name,
+              );
+            } catch {
+              // Keep the in-memory profile when storage is unavailable.
+            }
+            setProfile(details);
+            setPage("Voice");
+          }
+          setMenu(false);
+          setOpen(false);
+          setSetup("done");
+        }}
+      />
+    );
+  }
   const control = ready ? (
     <Button
       className="green"
@@ -366,14 +441,9 @@ export default function Home() {
       {active ? "Pause agent" : "Activate agent"}
     </Button>
   ) : (
-    <a
-      className="green"
-      href={api + "/whatsapp/qr"}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
+    <Button className="green" onClick={() => setSetup("pair")}>
       Connect WhatsApp
-    </a>
+    </Button>
   );
   return (
     <div className={voicePage ? "dashboard voice-page" : "dashboard"}>
@@ -395,18 +465,25 @@ export default function Home() {
         />
       )}
       <aside className={menu ? "sidebar expanded" : "sidebar"}>
-        <strong>Morning Brief</strong>
+        <strong>
+          <AudioLines />
+          Damco
+        </strong>
         <nav>
-          {pages.map((name) => (
-            <button
-              key={name}
-              className={page === name ? "selected" : ""}
-              onClick={() => navigate(name)}
-            >
-              {name}
-              {name === "Chats" && <span>{chats.size}</span>}
-            </button>
-          ))}
+          {pages.map((name, index) => {
+            const Icon = pageIcons[index];
+            return (
+              <button
+                key={name}
+                className={page === name ? "selected" : ""}
+                onClick={() => navigate(name)}
+              >
+                <Icon size={18} />
+                {name}
+                {name === "Chats" && <span>{chats.size}</span>}
+              </button>
+            );
+          })}
         </nav>
         <footer>
           {synced && ready ? (
@@ -426,7 +503,16 @@ export default function Home() {
       <main className={page === pages[0] ? "workspace overview" : "workspace"}>
         {voicePage ? (
           <>
+            <div className="voice-brand">
+              <AudioLines size={20} /> Damco
+            </div>
+            {active && (
+              <span className="voice-linked">
+                <span /> WhatsApp active
+              </span>
+            )}
             <Voice
+              name={currentProfile?.name}
               key={inbox.connection || "offline"}
               inbox={inbox}
               onTranscript={(id, text, done) =>
@@ -443,7 +529,13 @@ export default function Home() {
         ) : (
           <header>
             <div>
-              <h1>{page === pages[0] ? "Good morning" : page}</h1>
+              <h1>
+                {page === pages[0]
+                  ? currentProfile
+                    ? `Hello, ${currentProfile.name}`
+                    : "Good morning"
+                  : page}
+              </h1>
               <p>
                 {date}
                 {page === pages[0] && messages.length > 0
@@ -638,15 +730,21 @@ export default function Home() {
               your configured AI provider.
             </p>
             <p>
-              Messages and briefs stay available for up to 24 hours in PostgreSQL.
-              Reconnect the same account to see them after a restart. Keep the
-              backend running for the 8:00 AM IST brief.
+              Messages and briefs stay available for up to 24 hours in
+              PostgreSQL. Reconnect the same account to see them after a
+              restart. Keep the backend running for the 8:00 AM IST brief.
             </p>
-            {control}
+            <div className="flex gap-2 flex-wrap">
+              {control}
+              <Button variant="outline" onClick={() => setSetup("welcome")}>
+                Replay welcome
+              </Button>
+            </div>
           </article>
         )}
       </main>
       <AgentChat
+        initialQuestion={currentProfile?.prompt ?? ""}
         transcript={transcript}
         key={inbox.connection || "offline"}
         connection={inbox.connection}

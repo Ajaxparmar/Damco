@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Morning Brief",
+  title: "Damco",
   description: "Read your WhatsApp messages and ask about your day.",
 };
 

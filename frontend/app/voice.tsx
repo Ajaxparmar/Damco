@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Companion } from "./companion";
 import { Mic, PhoneOff } from "lucide-react";
 
 type RecordRow = {
@@ -132,9 +133,11 @@ function Ribbon({
 }
 
 export function Voice({
+  name,
   inbox,
   onTranscript,
 }: {
+  name?: string;
   inbox: Snapshot;
   onTranscript: (id: string, text: string, done: boolean) => void;
 }) {
@@ -342,13 +345,15 @@ export function Voice({
 
   return (
     <div ref={panel} className="voice-launch">
-      <Ribbon streams={streams} active={!!status} />
+      <div className="voice-hero">
+        {status ? <Ribbon streams={streams} active /> : <Companion />}
+      </div>
+      <h1 className="voice-title" aria-live="polite">
+        {status || (name ? `Hello, ${name}` : "Meet Damco")}
+      </h1>
       <div className="voice-controls">
         {status ? (
           <>
-            <span className="voice-state" role="status">
-              {status}
-            </span>
             <button type="button" className="voice-end" onClick={end}>
               <PhoneOff size={17} /> End voice
             </button>
@@ -366,10 +371,10 @@ export function Voice({
         {error && <p role="alert">{error}</p>}
         <p className="voice-note">
           {!available ? (
-            "Voice will be available when messages arrive."
+            "Voice unlocks when your first message arrives."
           ) : (
             <>
-              Voice sends audio and requested chat results to OpenAI.
+              AI voice shares audio and requested chats with OpenAI.
               <br />
               Usage charges may apply.
             </>
