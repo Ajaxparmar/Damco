@@ -1,9 +1,7 @@
 import asyncio
-import json
 from datetime import datetime
 from secrets import token_urlsafe
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -11,7 +9,8 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import store
-from app.agents.llm import BRIEF_PROMPT, SYSTEM_PROMPT, LLMConfigError, chat_graph
+from app.agents.live import ask_model, brief_source, india, live_graph
+from app.agents.llm import BRIEF_PROMPT, SYSTEM_PROMPT, LLMConfigError
 from app.api.routes.whatsapp import command, local_only, read_export
 from app.schemas.whatsapp import DateOrder, ParsedChat
 
@@ -21,19 +20,6 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 class ChatRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=100)
     question: str = Field(max_length=2000, pattern=r"\S")
-
-
-async def ask_model(messages: list[tuple[str, str]]) -> str:
-    try:
-        result = await chat_graph.ainvoke({"messages": messages})
-    except LLMConfigError as exc:
-        raise HTTPException(503, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(502, "Model request failed.") from exc
-
-    if not result["reply"]:
-        raise HTTPException(502, "Model returned no text.")
-    return result["reply"]
 
 
 def recent_records(chat: ParsedChat) -> list[str]:
@@ -96,7 +82,6 @@ async def ping() -> dict[str, str]:
 
 # One linked WhatsApp account per local server.
 live = APIRouter(prefix="/live", dependencies=[Depends(local_only)])
-india = ZoneInfo("Asia/Kolkata")
 brief_lock = asyncio.Lock()
 sync_lock = asyncio.Lock()
 DB_ERROR = "Database unavailable. Retrying shortly."
@@ -124,34 +109,6 @@ async def inbox():
     data["generating"] = brief_lock.locked()
     data["schedule_error"] = schedule_error
     return data
-
-
-async def brief_source(rows: list[dict]) -> str:
-    # Split large inboxes into batches so older chats also reach the model.
-    batches = []
-    batch = ""
-    for number, row in enumerate(rows, 1):
-        record = json.dumps({
-            "ref": number,
-            "time": datetime.fromtimestamp(row["timestamp"], india).isoformat(),
-            "chat": row["chat"], "sender": row["sender"], "text": row["text"],
-        }, ensure_ascii=False) + "\n"
-        if len(record.encode()) > 60000:
-            raise HTTPException(413, "One message exceeds the model input limit.")
-        if batch and len(batch.encode()) + len(record.encode()) > 60000:
-            batches.append(batch)
-            batch = ""
-        batch += record
-    batches.append(batch)
-    if len(batches) == 1:
-        return batch
-    notes = []
-    for part in batches:
-        notes.append(await ask_model([
-            ("system", SYSTEM_PROMPT),
-            ("human", "Keep the original numeric ref for each fact. Extract factual notes by chat, including names, times, tasks, decisions and resolutions.\n" + part),
-        ]))
-    return "Condensed notes from the captured chats:\n" + "\n".join(notes)
 
 
 class BriefItem(BaseModel):
@@ -230,6 +187,9 @@ class Turn(BaseModel):
 class LiveQuestion(BaseModel):
     question: str = Field(max_length=2000, pattern=r"\S")
     connection: str
+    chat_id: str | None = Field(default=None, min_length=1, max_length=256)
+    # A button or voice tool can explicitly request a brief. Empty means this chat.
+    brief_chat: str | None = Field(default=None, max_length=256)
     history: list[Turn] = Field(default_factory=list, max_length=5)
 
 
@@ -240,16 +200,23 @@ async def live_chat(request: LiveQuestion):
         raise HTTPException(409, "WhatsApp connection changed. Refresh and try again.")
     if not data.get("messages"):
         raise HTTPException(409, "No captured messages yet.")
-    source = await brief_source(data["messages"])
-    messages = [("system", SYSTEM_PROMPT + " Answer in plain text. Include the chat name when citing messages. Draft replies only; never claim to have sent anything.")]
-    for turn in request.history:
-        messages.extend([("human", turn.question), ("ai", turn.reply)])
-    messages.append(("human", "Current WhatsApp records in IST:\n" + source +
-                     "\nQuestion about these records: " + request.question.strip()))
-    reply = await ask_model(messages)
+    try:
+        result = await live_graph.ainvoke({
+            "question": request.question.strip(),
+            "rows": data["messages"],
+            "selected": request.chat_id,
+            "target": request.brief_chat,
+            "history": [(turn.question, turn.reply) for turn in request.history],
+        })
+    except LLMConfigError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, "Could not process the chat request. Please retry.") from exc
     if (await command("status")).get("connection") != request.connection:
         raise HTTPException(409, "WhatsApp disconnected.")
-    return {"reply": reply}
+    return {"reply": result["reply"]}
 
 
 async def morning_schedule():
