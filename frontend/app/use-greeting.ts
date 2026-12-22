@@ -3,7 +3,7 @@
 import { salutation, type InboxState } from "./agent-greeting";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-type Clip = "welcome" | "connected" | "question" | "personal";
+type Clip = "welcome" | "connected" | "question" | "personal" | "inbox";
 type Playback = "loading" | "playing" | "ended" | "blocked" | "error";
 
 // The fixed clips were recorded with the same Realtime voice as live chat.
@@ -14,7 +14,7 @@ async function loadClip(
   name: string,
   inboxState: InboxState,
 ) {
-  if (clip !== "personal") {
+  if (clip !== "personal" && clip !== "inbox") {
     const response = await fetch(`/voice/${clip}.wav`, { cache: "no-cache" });
     if (!response.ok) throw new Error("Greeting unavailable");
     return context.decodeAudioData(await response.arrayBuffer());
@@ -22,7 +22,11 @@ async function loadClip(
   const response = await fetch("/api/voice/greeting", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, inboxState }),
+    body: JSON.stringify({
+      name,
+      clip,
+      inboxState: clip === "inbox" ? inboxState : undefined,
+    }),
     signal: AbortSignal.timeout(25000),
   });
   if (!response.ok) throw new Error("Personal greeting unavailable");
@@ -56,8 +60,8 @@ export function useGreeting(autoplay: boolean) {
       stop();
       const id = request.current;
       const key =
-        clip === "personal"
-          ? JSON.stringify([name, inboxState, salutation(new Date())])
+        clip === "personal" || clip === "inbox"
+          ? JSON.stringify([clip, name, inboxState, salutation(new Date())])
           : clip;
       setState("loading");
       try {
@@ -114,11 +118,11 @@ export function useGreeting(autoplay: boolean) {
     };
   }, [stop]);
 
-  function toggle(clip: Clip, name: string, inboxState: InboxState) {
+  function toggle(clip: Clip, name: string) {
     muted.current = sound;
     setSound(!sound);
     if (sound) stop();
-    else void play(clip, name, inboxState);
+    else void play(clip, name);
   }
   function pause() {
     stop();

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   salutation,
+  welcomeGreeting,
   greeting,
   inboxState,
   openingEvent,
@@ -74,5 +75,16 @@ test("first voice response greets by name without sharing chat content", () => {
   assert.match(event.response.instructions, /Good morning, Ajay/);
   assert.match(event.response.instructions, /attention/);
   assert.doesNotMatch(JSON.stringify(event), /Private text/);
-  assert.match(greeting("", "empty", now), /^Good morning\. I’m Damco/);
+  assert.match(greeting("", "empty", now), /^Good morning\. I’m Milla/);
+});
+
+test("only the setup greeting directs users to Open Damco", () => {
+  assert.equal(
+    welcomeGreeting("Ajay", now),
+    "Good morning, Ajay. I’m Milla, your WhatsApp agent. Click Open Damco to continue.",
+  );
+  assert.doesNotMatch(
+    openingEvent("Ajay", { messages }, now).response.instructions,
+    /Open Damco/,
+  );
 });

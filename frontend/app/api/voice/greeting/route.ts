@@ -1,4 +1,4 @@
-import { greeting } from "../../../agent-greeting";
+import { greeting, welcomeGreeting } from "../../../agent-greeting";
 import WebSocket from "ws";
 import { localDashboard, model, serverKey, voice } from "../shared";
 
@@ -76,7 +76,12 @@ export async function POST(request: Request) {
   const key = await serverKey();
   if (!key) return new Response(null, { status: 503 });
   try {
-    const audio = await renderAudio(key, greeting(name, state, new Date()));
+    const now = new Date();
+    const line =
+      body?.clip === "personal"
+        ? welcomeGreeting(name, now)
+        : greeting(name, state, now);
+    const audio = await renderAudio(key, line);
     return new Response(new Uint8Array(audio), {
       headers: { "Content-Type": "audio/pcm", "Cache-Control": "no-store" },
     });

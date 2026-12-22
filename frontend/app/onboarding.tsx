@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useDictation } from "./use-dictation";
 import { Companion } from "./companion";
-import type { InboxState } from "./agent-greeting";
+import { introduction } from "./agent-greeting";
 import type { useGreeting } from "./use-greeting";
 import {
   ArrowRight,
@@ -27,7 +27,6 @@ export type Profile = { name: string; prompt: string; connection: string };
 type Step = "welcome" | "pair" | "success" | "profile" | "hello";
 type Props = {
   voice: ReturnType<typeof useGreeting>;
-  review: InboxState;
   hello: string;
   api: string;
   status: string;
@@ -165,7 +164,6 @@ function Pairing({ api, retry }: { api: string; retry: () => void }) {
 
 export default function Onboarding({
   voice,
-  review,
   hello,
   api,
   status,
@@ -299,7 +297,7 @@ export default function Onboarding({
         <button
           className={styles.sound}
           type="button"
-          onClick={() => play(clip, name.trim(), review)}
+          onClick={() => play(clip, name.trim())}
         >
           <Play size={15} />{" "}
           {voice.state === "error"
@@ -313,7 +311,7 @@ export default function Onboarding({
         className={styles.sound}
         type="button"
         aria-label={sound ? "Mute greetings" : "Enable greetings"}
-        onClick={() => voice.toggle(clip, name.trim(), review)}
+        onClick={() => voice.toggle(clip, name.trim())}
       >
         {!sound ? (
           <VolumeX size={21} />
@@ -411,7 +409,7 @@ export default function Onboarding({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!name.trim() || dictation.active) return;
-                if (sound) void play("personal", name.trim(), review);
+                if (sound) void play("personal", name.trim());
                 setStep("hello");
               }}
             >
@@ -455,8 +453,7 @@ export default function Onboarding({
               <p className={styles.fine}>
                 OpenAI transcribes recordings. Your question stays a draft until
                 you send it.{" "}
-                {sound &&
-                  "OpenAI uses your name and inbox status for the greeting."}
+                {sound && "OpenAI uses your name for the greeting."}
               </p>
               <button
                 disabled={!name.trim() || !!dictation.active}
@@ -477,7 +474,7 @@ export default function Onboarding({
                       "Preparing your AI greeting…"
                     ) : voice.state === "playing" ? (
                       <>
-                        <AudioLines size={18} /> Damco is speaking
+                        <AudioLines size={18} /> Milla is speaking
                       </>
                     ) : voice.state === "error" ? (
                       "Audio unavailable. Retry or continue below."
@@ -488,15 +485,13 @@ export default function Onboarding({
                 <h2 id="setup-title">
                   {hello}, {name.trim()}!
                 </h2>
-                <p>
-                  I’m Damco, your WhatsApp AI agent. I’m here to help you catch
-                  up, find important messages, and plan your day.
-                </p>
+                <p>{introduction}</p>
                 {!active && (
                   <p className={styles.fine}>
-                    Activation captures new messages, including your replies.
-                    Messages and briefs stay available for 24 hours. AI features
-                    send chat content to your configured provider.
+                    Open Damco activates message capture for new messages,
+                    including your replies. Messages and briefs stay available
+                    for 24 hours. AI features send chat content to your
+                    configured provider.
                   </p>
                 )}
                 {error && <p role="alert">{error}</p>}
@@ -505,8 +500,7 @@ export default function Onboarding({
                   disabled={busy}
                   onClick={() => enter(true)}
                 >
-                  {busy ? "Opening…" : active ? "Open Damco" : "Activate agent"}{" "}
-                  <ArrowRight />
+                  {busy ? "Opening…" : "Open Damco"} <ArrowRight />
                 </button>
                 {!active && (
                   <button

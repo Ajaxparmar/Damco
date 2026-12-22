@@ -46,6 +46,13 @@ export function inboxState({ messages, brief }: InboxSnapshot): InboxState {
     : "routine";
 }
 
+export const introduction =
+  "I’m Milla, your WhatsApp agent. Click Open Damco to continue.";
+
+export function welcomeGreeting(name: string, now: Date) {
+  return `${salutation(now)}${name ? ", " + name : ""}. ${introduction}`;
+}
+
 const opening = {
   important:
     "Your latest brief flagged messages that need your attention. Would you like a quick summary?",
@@ -54,7 +61,7 @@ const opening = {
   routine:
     "Your latest brief has no urgent items or pending replies. Would you like a quick overview?",
   empty:
-    "I’m Damco, your WhatsApp assistant. I don’t have any captured messages yet. How may I help you today?",
+    "I’m Milla, your WhatsApp agent. I don’t have any captured messages yet. How may I help you today?",
 };
 
 export function greeting(name: string, state: InboxState, now: Date) {

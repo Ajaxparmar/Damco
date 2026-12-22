@@ -1,6 +1,7 @@
 "use client";
 
 import { useImperativeHandle, useEffect, useRef, useState } from "react";
+import { readChat, saveChat, type Turn } from "./chat-session";
 import Onboarding, { type Profile } from "./onboarding";
 import { Voice } from "./voice";
 import { inboxState, salutation, greeting } from "./agent-greeting";
@@ -49,12 +50,6 @@ type Inbox = {
   past?: Brief[];
   synced?: number;
 };
-type Turn = {
-  question: string;
-  reply: string;
-  voiceId?: string;
-  typing?: boolean;
-};
 type Transcript = (id: string, text: string, done: boolean) => void;
 
 function time(stamp: number, day = false) {
@@ -88,6 +83,7 @@ async function request(path: string, body?: object) {
 }
 
 function AgentChat({
+  page,
   initialQuestion,
   opening,
   selectedChat,
@@ -98,6 +94,7 @@ function AgentChat({
   open,
   close,
 }: {
+  page: string;
   initialQuestion: string;
   opening?: string;
   selectedChat?: string;
@@ -108,21 +105,40 @@ function AgentChat({
   open: boolean;
   close: () => void;
 }) {
-  const [history, setHistory] = useState<Turn[]>([]);
-  const [question, setQuestion] = useState(initialQuestion);
+  // AgentChat remounts for each connection, after the inbox has loaded.
+  const [saved] = useState(() => readChat(connection));
+  const [history, setHistory] = useState<Turn[]>(saved?.history ?? []);
+  const [question, setQuestion] = useState(saved?.draft ?? initialQuestion);
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!connection || history.some((turn) => turn.typing)) return;
+    saveChat(connection, {
+      history,
+      draft: question,
+      page,
+      chat: selectedChat,
+      open,
+    });
+  }, [connection, history, question, page, selectedChat, open]);
   useImperativeHandle(
     transcript,
     () => (id, text, done) => {
+      const created = Date.now();
       setHistory((previous) => {
         const index = previous.findIndex((turn) => turn.voiceId === id);
         if (index === -1)
           return text
             ? [
                 ...previous,
-                { question: "", reply: text, voiceId: id, typing: !done },
+                {
+                  question: "",
+                  reply: text,
+                  voiceId: id,
+                  typing: !done,
+                  created,
+                },
               ]
             : previous;
         return previous.map((turn, i) =>
@@ -144,7 +160,6 @@ function AgentChat({
     const text = brief ? "Brief this chat" : question.trim();
     if (!available || !text || pending) return;
     setError("");
-    if (!brief) setQuestion("");
     setPending(text);
     try {
       const { reply: response } = await request("/agents/live/chat", {
@@ -155,14 +170,21 @@ function AgentChat({
         history:
           !history.length && opening
             ? [{ question: "Start the agent", reply: opening }]
-            : history.filter((turn) => !turn.voiceId).slice(-5),
+            : history
+                .filter((turn) => !turn.voiceId)
+                .slice(-5)
+                .map(({ question, reply }) => ({ question, reply })),
       });
       const reply = response.split("[SOURCES]")[0].trim();
       if (!reply) throw new Error("Please ask again.");
-      setHistory((previous) => [...previous, { question: text, reply }]);
+      const created = Date.now();
+      setHistory((previous) => [
+        ...previous,
+        { question: text, reply, created },
+      ]);
+      if (!brief) setQuestion("");
     } catch (err) {
       setError((err as Error).message);
-      if (!brief) setQuestion(text);
     } finally {
       setPending("");
     }
@@ -227,7 +249,7 @@ function AgentChat({
           placeholder="Ask anything about your chats"
           aria-label="Question"
           maxLength={2000}
-          value={question}
+          value={pending && pending === question.trim() ? "" : question}
           disabled={!!pending}
           onChange={(e) => setQuestion(e.target.value)}
         />
@@ -275,12 +297,27 @@ export default function Home() {
             const saved = sessionStorage.getItem(
               "damco-name:" + data.connection,
             );
-            if (saved) {
+            const session = readChat(data.connection);
+            if (session && pages.includes(session.page)) {
+              setPage(session.page);
+              setOpen(session.open);
+              if (
+                session.page === "Chats" &&
+                session.chat &&
+                data.messages?.some(
+                  (message: Message) => message.chatId === session.chat,
+                )
+              ) {
+                setChat(session.chat);
+              }
+            }
+            if (saved)
               setProfile({
                 name: saved,
                 prompt: "",
                 connection: data.connection,
               });
+            if (saved || session) {
               stopGreeting();
               setSetup("done");
             }
@@ -288,7 +325,7 @@ export default function Home() {
             // Storage can be disabled in private browsing.
           }
         }
-        firstLoad.current = false;
+        if (data.status === "ready") firstLoad.current = false;
         setInbox({ ...data, synced: Date.now() });
       } catch {
         if (!stopped) setInbox({ status: "offline" });
@@ -388,7 +425,7 @@ export default function Home() {
         result.activeSince &&
         result.connection === inbox.connection
       ) {
-        void voice.play("personal", currentProfile?.name ?? "", review);
+        void voice.play("inbox", currentProfile?.name ?? "", review);
       }
       if (name === "pause") voice.stop();
     } catch (err) {
@@ -435,7 +472,6 @@ export default function Home() {
     return (
       <Onboarding
         voice={voice}
-        review={review}
         hello={hello}
         api={api}
         status={status}
@@ -758,6 +794,7 @@ export default function Home() {
         )}
       </main>
       <AgentChat
+        page={page}
         opening={
           active && synced
             ? greeting(currentProfile?.name ?? "", review, new Date(synced))

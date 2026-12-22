@@ -268,7 +268,10 @@ export function Voice({
         audio.srcObject = null;
       });
       window.addEventListener("pagehide", () => stop(), { signal });
-      stream.getAudioTracks()[0].onended = () => stop();
+      // Keep background speech from interrupting Milla’s first turn.
+      const [microphone] = stream.getAudioTracks();
+      microphone.enabled = false;
+      microphone.onended = () => stop();
       pc.ontrack = ({ track }) => {
         audio.srcObject = new MediaStream([track]);
         monitor(audio.srcObject);
@@ -278,11 +281,10 @@ export function Voice({
         if (["disconnected", "failed", "closed"].includes(pc.connectionState))
           stop("Voice disconnected.");
       };
-      pc.addTrack(stream.getAudioTracks()[0], stream);
+      pc.addTrack(microphone, stream);
       const channel = pc.createDataChannel("oai-events");
       channel.onopen = () => {
         if (signal.aborted) return;
-        clearTimeout(timeout);
         setStatus("Greeting you…");
         channel.send(
           JSON.stringify(openingEvent(name ?? "", current.current, new Date())),
@@ -313,11 +315,16 @@ export function Voice({
         }
         if (event.type === "output_audio_buffer.started") setStatus("Speaking");
         if (
-          [
-            "input_audio_buffer.speech_started",
-            "output_audio_buffer.stopped",
-            "output_audio_buffer.cleared",
-          ].includes(event.type)
+          event.type === "output_audio_buffer.stopped" ||
+          event.type === "output_audio_buffer.cleared"
+        ) {
+          clearTimeout(timeout);
+          microphone.enabled = true;
+          setStatus("Listening");
+        }
+        if (
+          event.type === "input_audio_buffer.speech_started" &&
+          microphone.enabled
         )
           setStatus("Listening");
         if (
@@ -385,7 +392,7 @@ export function Voice({
         {status ? <Ribbon streams={streams} active /> : <Companion />}
       </div>
       <h1 className="voice-title" aria-live="polite">
-        {status || (name ? `${hello}, ${name}` : "Meet Damco")}
+        {status || (name ? `${hello}, ${name}` : "Meet Milla")}
       </h1>
       <div className="voice-controls">
         {status ? (
@@ -401,13 +408,13 @@ export function Voice({
             disabled={!available}
             onClick={start}
           >
-            <Mic size={17} /> Start voice
+            <Mic size={17} /> Talk to Milla
           </button>
         )}
         {error && <p role="alert">{error}</p>}
         <p className="voice-note">
           {!available ? (
-            "Connect WhatsApp and activate the agent to start voice."
+            "Connect WhatsApp and activate the agent to talk to Milla."
           ) : (
             <>
               AI voice shares audio and requested chats with OpenAI.
