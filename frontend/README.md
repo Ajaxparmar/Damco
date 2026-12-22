@@ -1,6 +1,6 @@
 # Morning Brief
 
-Use Node.js 22. Run `npm ci` here and in `whatsapp-service`.
+Use Node.js 22. Run `npm install` here and in `whatsapp-service`.
 Start FastAPI with `./backend/dev.sh --port 8001` from the project root.
 Run `npm run dev` here and open http://localhost:3000.
 
